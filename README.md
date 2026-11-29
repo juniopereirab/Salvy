@@ -1,70 +1,79 @@
-# Projeto Salvy
+**English** · [Português](README.pt-BR.md)
 
-## Descrição
+# Salvy
 
-Esse projeto é destinado à avaliação do processo seletivo da empresa Salvy.
+**A phone-line ordering app that keeps working when the carrier API fails: failed requests are queued, retried in the background, and the user is notified by email.**
 
-Foi produzido pelo candidato: Dâmaso Júnio Pereira Brasileo
+![Status: completed](https://img.shields.io/badge/status-completed-16a34a)
+![Challenge: Salvy hiring process (2024)](https://img.shields.io/badge/challenge-Salvy%20hiring%20process%20%C2%B7%202024-2563eb)
 
-## Objetivos
+## Goal
 
-Criar aplicação Web contendo:
+This was a technical challenge for **Salvy's hiring process** (May 2024). The brief asked for a Node.js backend, a Next.js frontend, TypeScript throughout and unit tests.
 
-- Backend em NodeJS
-- Frontend em NextJS
-- Utilização de TypeScript
-- Implementação de testes unitários
+The interesting part was the external carrier API (the "TOM API"), which fails some of the time. The app had to give the user an immediate answer either way and make sure no requested line stays uncreated forever.
 
-## Decisões de Design
+## What it does
 
-Para a implementação desse projeto, foram feitas algumas decisões relacionadas ao design do Frontend, assim como a estruturação arquitetural do Backend.
+1. The user fills in a short form (email, area code/DDD and plan: WhatsApp, 1 GB, 3 GB or 5 GB) and `POST /lines` calls the TOM API with a generated `idempotencyKey`.
+2. **If the call succeeds**, the line is saved with its phone number and the UI shows the new number right away.
+3. **If it fails**, the line is saved as `pending` and the UI says the number will arrive by email.
+4. A `node-cron` job runs **every minute**, retries all pending lines with the **same idempotency key**, marks them as created, and emails the user through Nodemailer (MailHog locally).
+5. After a retry round creates lines, the backend emits a `newPendingLines` Socket.IO event, and the frontend shows a "new lines available" button to refresh the list.
+6. `GET /lines` only returns lines that are no longer pending.
 
-### Frontend
+## Architecture
 
-Foi utilizado o NextJS, a aplicação está organizada em uma única página que contém alguns componentes associados a ela. O objetivo principal era manter o design simples e intuitivo de se entender a solução como um todo, com um formulário de poucos campos para simulação de uma criação de linha telefônica de fato. Foi adicionado o campo de email como uma forma de suprir a necessidade de emitir um feedback para o usuário, caso a criação não tenha sido possível no momento da solicitação.
-
-### Backend
-
-Foi utilizado o NodeJS, em conjunto com o Mailhog como sistema de envio de emails, e também o MongoDB para armazenamento das linhas criadas. O Backend foi estruturado em algumas camadas, sendo elas: Rotas, Controllers, Services, Models e Jobs. Como forma de organizar a entrada de dados, tratamento dos mesmos e respostas ao usuário. Além de também contar com um Cron-Job que executa uma rotina de criação de linhas que ficaram pendentes, dessa forma, nenhuma linha telefônica fica pendente de criação para sempre.
-
-## Como instalar e executar o projeto
-
-Na raiz do projeto tem-se um arquivo chamado `docker-compose.yml`. Para executar o projeto basta realizar o build com o comando:
+The key decisions are written up in the [ADR](./ADR%20-%20Projeto%20Salvy.md). In short: because the TOM API is unreliable, a failed request is **not** an error for the user. It is saved as pending with its idempotency key and retried by a background routine until it succeeds, so retries can't create duplicate lines. **Email** is the main way to tell the user their line is ready. Real-time notifications were kept out of scope, because they'd cost traffic for a client that may not be open; only a light socket event tells an open page to refresh.
 
 ```
-$ docker-compose up --build
+Next.js (MUI, Formik) ──HTTP──▶ Express API :5050 ──▶ TOM API (unreliable)
+        ▲                        ├── routes → controllers → services → models
+        │                        └── cron job (every minute): retry pending lines
+        └──── Socket.IO "newPendingLines"        │
+                                                 ├──▶ MongoDB (lines, pending flag)
+                                                 └──▶ MailHog (confirmation email)
 ```
 
-Obs.: Pode ser que seja necessário que o comando seja executando com a utilização do `sudo`.
+## What I learned
 
-O projeto conta com 4 serviços configurados:
+- Designing around an **unreliable dependency**: an immediate answer for the user, durable state for the failure case, and a retry loop that eventually completes the work.
+- **Idempotency keys**: generating the key once per request and reusing it on every retry so the provider can't create the same line twice.
+- Writing an **ADR** before coding: context, decision drivers, what's out of scope and an implementation plan.
+- Background jobs with **node-cron**, transactional email with **Nodemailer** + MailHog, and push updates with **Socket.IO**.
+- Validating input on both sides: **Joi** in the API and **Yup** + **Formik** in the form.
+- Unit tests with **Jest** and **Supertest** in the backend, and **React Testing Library** for the frontend components.
 
-1. Serviço de envio de email
-2. Serviço de banco de dados (Mongo)
-3. Serviço do Backend (NodeJS)
-4. Serviço do Frontend (NextJS)
+## Looking back
 
-Todos os serviços estão configurados juntos.
+- The retry job lives inside the API process and retries every pending line every minute, with no backoff and no limit. A real queue with backoff would be safer. The limits of in-process background work are something I'm studying now in [DocExtract](https://github.com/juniopereirab/docextract).
+- On the frontend, `createLine` catches errors and returns `undefined`, and the page then reads `response.pending`, so a network error breaks the submit flow instead of showing a message.
+- The backend tests connect to a hardcoded remote MongoDB cluster instead of a local or in-memory one, so they depend on the network and on that cluster being available.
 
-Após o build do projeto as rotas para acessar os ambientes são:
+## Stack
 
-Frontend: [localhost:3000](http://localhost:3000)
-Backend: [localhost:5050](http://localhost:5050)
-Mailhog (Serviço de email): [localhost:8025](http://localhost:8025)
+- **Backend:** Node.js, TypeScript, Express, Mongoose (MongoDB), Joi, node-cron, Nodemailer, Socket.IO, axios, Jest, Supertest
+- **Frontend:** Next.js 14, React 18, TypeScript, MUI, Formik, Yup, socket.io-client, Jest, React Testing Library
+- **Infra:** Docker Compose, MongoDB, MailHog
 
-## Como utilizar o projeto
+## Run locally
 
-A interface frontend do projeto conta com uma tela de listagem de linhas telefônicas e um formulário para solicitação da criação de uma nova linha.
+Docker Compose starts four services: MailHog, MongoDB, the backend and the frontend.
 
-Ao criar uma linha, você receberá um feedback sobre o status de criação.
+```bash
+mkdir -p frontend/.next    # the frontend Dockerfile copies this folder, which isn't committed
+docker-compose up --build
+```
 
-Caso ele seja criada no momento da requisição, então será emitido um aviso informando o novo número assim como o mesmo será exibido na listagem principal.
+- Frontend: http://localhost:3000
+- Backend: http://localhost:5050
+- MailHog (sent emails): http://localhost:8025
 
-Porém, se a linha não foi criada no momento da requisição, o usuário receberá um email quando ela for criada além de que a interface irá ser atualizada quando receber uma mensagem da API informando que novas linhas foram criadas.
-É possível acompanhar o processo de criação / envio de email no console da API, a cada 1 minuto uma rotina é executada em background para a criação de novas linhas caso existam linhas pendentes. Realizando assim, o envio do email para o usuário e emitindo uma mensagem através de socket para o Frontend informando a criação de novas linhas.
+The real TOM API URL was replaced with the placeholder `API_EXTERNA` in `backend/src/Services/line.service.ts` and `backend/src/Jobs/line.jobs.ts`, and the API key comes from `TOM_API_TOKEN` in `backend/.env`. Without them every request takes the failure path, so new lines stay pending and the retry job logs its attempts every minute.
 
-Os emails enviados, podem ser visualizados através do link acima do Mailhog. Para esse projeto foi usado um servidor local de envio.
+Tests:
 
-## ADR
-
-Está disponível uma [ADR](./ADR%20-%20Projeto%20Salvy.md) com informações sobre decisões da construção do projeto.
+```bash
+(cd backend && npm install && npm test)   # Jest in watch mode
+(cd frontend && npm install && npm test)
+```
